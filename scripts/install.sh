@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ZIP_URL="https://github.com/smoky96/WorkMotivator/releases/latest/download/WorkMotivator-1.0.0.zip"
+ZIP_URL="https://github.com/smoky96/WorkMotivator/releases/latest/download/WorkMotivator-1.0.1.zip"
 TMP_DIR="$(mktemp -d)"
 INSTALL_PATH="/Applications/WorkMotivator.app"
 

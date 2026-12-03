@@ -263,4 +263,57 @@ final class WorkMotivatorCoreTests: XCTestCase {
         let loaded = store.load()
         XCTAssertEqual(loaded, settings)
     }
+
+    func testMilestoneEvaluatorAccuracy() {
+        var settings = AppSettings(
+            monthlySalary: 50000,
+            wageMode: .actualWorkdays,
+            startMinutes: 11 * 60,     // 11:00
+            endMinutes: 21 * 60,       // 21:00
+            lunchEnabled: true,
+            lunchStartMinutes: 12 * 60,
+            lunchEndMinutes: 14 * 60,
+            payday: .lastWorkday
+        )
+        settings.notifications = NotificationSettings(
+            lunchStartEnabled: true,
+            beforeOffWorkEnabled: true,
+            offWorkEnabled: true,
+            paydayEnabled: true
+        )
+
+        // At 18:00:00 (user's old off-work time) -> MUST NOT fire anything!
+        let at18 = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 3, 18, 0, 0), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertTrue(at18.isEmpty)
+
+        // At 20:45:05 -> fires .preoff only
+        let at2045 = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 3, 20, 45, 5), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertEqual(at2045.map(\.key), ["2026-12-03.preoff"])
+
+        // At 21:00:05 -> fires .off with live daily wage (50000 / 23 = 2173.91)
+        let at2100 = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 3, 21, 0, 5), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertEqual(at2100.map(\.key), ["2026-12-03.off"])
+        XCTAssertTrue(at2100.first?.body.contains("¥2,173.91") == true)
+
+        // Already fired -> must not re-fire
+        let refire = MilestoneEvaluator.dueEvents(
+            at: makeDate(2026, 12, 3, 21, 0, 20),
+            settings: settings,
+            firedKeys: ["2026-12-03.off"],
+            calendar: cal
+        )
+        XCTAssertTrue(refire.isEmpty)
+
+        // Outside 2-minute window (21:05:00) -> must not fire retroactively
+        let late = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 3, 21, 5, 0), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertTrue(late.isEmpty)
+
+        // On rest day (Sat 2026-12-05) -> must not fire workday milestones
+        let weekend = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 5, 21, 0, 5), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertTrue(weekend.isEmpty)
+
+        // On payday (2026-12-31 with .lastWorkday) at 09:30:10 -> fires .payday
+        let payday = MilestoneEvaluator.dueEvents(at: makeDate(2026, 12, 31, 9, 30, 10), settings: settings, firedKeys: [], calendar: cal)
+        XCTAssertEqual(payday.map(\.key), ["2026-12-31.payday"])
+    }
 }

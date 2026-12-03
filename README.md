@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/smoky96/WorkMotivator/main/scripts/
 
 ### 方式二：下载 Release 安装包
 
-前往 [Releases](https://github.com/smoky96/WorkMotivator/releases/latest) 下载 `WorkMotivator-1.0.0.dmg` 或 `WorkMotivator-1.0.0.zip`，拖入「应用程序」文件夹。
+前往 [Releases](https://github.com/smoky96/WorkMotivator/releases/latest) 下载 `WorkMotivator-1.0.1.dmg` 或 `WorkMotivator-1.0.1.zip`，拖入「应用程序」文件夹。
 
 > **首次打开提示**：由于个人开源版本暂未购买 Apple Developer 公证，通过浏览器/聊天软件下载后首次打开若被系统拦截，请在弹窗点击「好」，然后打开 **系统设置 → 隐私与安全性** 点击底部的 **「仍要打开」** 即可（或执行 `xattr -dr com.apple.quarantine /Applications/WorkMotivator.app`）。
 

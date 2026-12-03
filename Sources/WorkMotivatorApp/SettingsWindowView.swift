@@ -485,7 +485,7 @@ private struct SystemSettingsTab: View {
                             Task {
                                 _ = await NotificationManager.shared.requestAuthorization()
                                 permissionState = await NotificationManager.shared.permissionState()
-                                NotificationManager.shared.reschedule(using: state.settings)
+                                NotificationManager.shared.onSettingsChanged(state.settings)
                             }
                         }
                         .controlSize(.small)
@@ -539,7 +539,7 @@ private struct SystemSettingsTab: View {
 
             SettingsSectionCard(title: "关于上班鼓励器") {
                 HStack {
-                    Text("版本 1.0.0 · 原生 SwiftUI 菜单栏插件")
+                    Text("版本 1.0.1 · 原生 SwiftUI 菜单栏插件")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer()

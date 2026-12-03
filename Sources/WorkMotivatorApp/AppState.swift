@@ -27,14 +27,16 @@ final class AppState {
         self.settings = loaded
         self.snapshot = WorkCalculator.snapshot(at: Date(), settings: loaded)
         AppChrome.applyAppearance(loaded.appearanceMode)
+        NotificationManager.shared.configureOnLaunch()
         adjustTimerCadence()
-        NotificationManager.shared.reschedule(using: loaded)
     }
 
     // MARK: - Live Tick
 
     func refreshNow() {
-        snapshot = WorkCalculator.snapshot(at: Date(), settings: settings)
+        let now = Date()
+        snapshot = WorkCalculator.snapshot(at: now, settings: settings)
+        NotificationManager.shared.evaluateAndDeliverIfNeeded(at: now, settings: settings)
         adjustTimerCadence()
     }
 
@@ -42,15 +44,19 @@ final class AppState {
         if isPopoverShown && snapshot.status == .working {
             return 0.1
         }
+        let notif = settings.notifications
+        let anyNotifEnabled = notif.lunchStartEnabled || notif.beforeOffWorkEnabled || notif.offWorkEnabled || notif.paydayEnabled
+        let idleInterval: TimeInterval = anyNotifEnabled ? 15.0 : 30.0
+
         switch settings.menuBarMode {
         case .liveEarned:
-            return snapshot.status == .working ? 1.0 : 30.0
+            return snapshot.status == .working ? 1.0 : idleInterval
         case .countdown:
-            return (snapshot.status == .working || snapshot.status == .lunch || snapshot.status == .beforeWork) ? 1.0 : 30.0
+            return (snapshot.status == .working || snapshot.status == .lunch || snapshot.status == .beforeWork) ? 1.0 : idleInterval
         case .progressPercent:
-            return snapshot.status == .working ? 5.0 : 30.0
+            return snapshot.status == .working ? 5.0 : idleInterval
         case .iconOnly:
-            return isPopoverShown ? 1.0 : 30.0
+            return isPopoverShown ? 1.0 : idleInterval
         }
     }
 
@@ -111,8 +117,8 @@ final class AppState {
     private func saveAndSync() {
         try? store.save(settings)
         AppChrome.applyAppearance(settings.appearanceMode)
+        NotificationManager.shared.onSettingsChanged(settings)
         refreshNow()
-        NotificationManager.shared.reschedule(using: settings)
     }
 
     // MARK: - Menu Bar Presentation

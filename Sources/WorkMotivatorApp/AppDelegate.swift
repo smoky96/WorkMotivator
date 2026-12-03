@@ -168,7 +168,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.appState.refreshNow()
-                NotificationManager.shared.reschedule(using: self?.appState.settings ?? AppSettings())
             }
         }
 
@@ -179,7 +178,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.appState.refreshNow()
-                NotificationManager.shared.reschedule(using: self?.appState.settings ?? AppSettings())
             }
         }
     }

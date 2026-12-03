@@ -3,9 +3,10 @@ import UserNotifications
 import WorkMotivatorCore
 
 @MainActor
-final class NotificationManager {
+final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationManager()
-    private static let managedPrefix = "wm.milestone."
+    private static let deliveredPrefix = "wm.live."
+    private static let firedKeysDefaultsKey = "wm.firedMilestoneKeys"
 
     enum PermissionState: Equatable {
         case authorized
@@ -27,7 +28,34 @@ final class NotificationManager {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    private init() {}
+    private var firedKeys: Set<String>
+    private var isConfigured = false
+
+    private override init() {
+        let saved = UserDefaults.standard.stringArray(forKey: Self.firedKeysDefaultsKey) ?? []
+        self.firedKeys = Set(saved)
+        super.init()
+        pruneOldFiredKeys(relativeTo: Date())
+    }
+
+    func configureOnLaunch() {
+        guard isAppBundle else { return }
+        let center = UNUserNotificationCenter.current()
+        if !isConfigured {
+            center.delegate = self
+            isConfigured = true
+        }
+        // Clear any legacy 14-day pre-scheduled requests from earlier builds
+        center.removeAllPendingNotificationRequests()
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
 
     func permissionState() async -> PermissionState {
         guard isAppBundle else { return .unavailable }
@@ -46,6 +74,7 @@ final class NotificationManager {
 
     func requestAuthorization() async -> Bool {
         guard isAppBundle else { return false }
+        configureOnLaunch()
         do {
             return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         } catch {
@@ -53,128 +82,49 @@ final class NotificationManager {
         }
     }
 
-    func reschedule(using settings: AppSettings) {
+    func onSettingsChanged(_ settings: AppSettings, now: Date = Date()) {
         guard isAppBundle else { return }
-        let prefix = Self.managedPrefix
-        Task { @MainActor [weak self] in
+        configureOnLaunch()
+        resetFutureFiredKeysIfNeeded(for: settings, now: now)
+    }
+
+    func evaluateAndDeliverIfNeeded(at now: Date, settings: AppSettings) {
+        guard isAppBundle else { return }
+        pruneOldFiredKeys(relativeTo: now)
+
+        let events = MilestoneEvaluator.dueEvents(at: now, settings: settings, firedKeys: firedKeys)
+        guard !events.isEmpty else { return }
+
+        // Mark as fired before async permission check so fast ticks never double-fire
+        for event in events {
+            firedKeys.insert(event.key)
+        }
+        persistFiredKeys()
+
+        Task { @MainActor in
+            let state = await permissionState()
+            guard state == .authorized else { return }
             let center = UNUserNotificationCenter.current()
-            let existing = await center.pendingNotificationRequests()
-            let ids = existing
-                .map(\.identifier)
-                .filter { $0.hasPrefix(prefix) }
-            if !ids.isEmpty {
-                center.removePendingNotificationRequests(withIdentifiers: ids)
-            }
-            self?.scheduleUpcoming(settings: settings, center: center)
-        }
-    }
-
-    private func scheduleUpcoming(settings: AppSettings, center: UNUserNotificationCenter) {
-        let notif = settings.notifications
-        guard notif.lunchStartEnabled || notif.beforeOffWorkEnabled || notif.offWorkEnabled || notif.paydayEnabled else {
-            return
-        }
-        guard WorkCalculator.validateSchedule(settings).isValid else { return }
-
-        let cal = WorkCalculator.gregorianCalendar()
-        let now = Date()
-        let startOfToday = cal.startOfDay(for: now)
-
-        for offset in 0..<14 {
-            guard let dayDate = cal.date(byAdding: .day, value: offset, to: startOfToday) else { continue }
-            let info = WorkCalculator.dayInfo(for: dayDate, settings: settings, calendar: cal)
-            let key = WorkCalculator.dateKey(for: dayDate, calendar: cal)
-
-            // Payday notification at 09:30
-            if notif.paydayEnabled {
-                let comps = cal.dateComponents([.year, .month, .day], from: dayDate)
-                if let y = comps.year, let m = comps.month, let d = comps.day,
-                   let target = WorkCalculator.paydayDate(year: y, month: m, settings: settings, calendar: cal),
-                   cal.isDate(dayDate, inSameDayAs: target) {
-                    scheduleNotification(
-                        id: "\(Self.managedPrefix)payday.\(key)",
-                        title: "发薪日快乐",
-                        body: String(format: "%d月%d日是本月发薪日，辛苦赚来的底气到账啦！", m, d),
-                        fireDate: dateAt(day: dayDate, minutes: 9 * 60 + 30, calendar: cal),
-                        now: now,
-                        center: center
-                    )
-                }
-            }
-
-            // Workday milestones (skip rest days and leaves)
-            guard info.base == .work, info.leave == nil else { continue }
-
-            if notif.lunchStartEnabled && settings.lunchEnabled {
-                scheduleNotification(
-                    id: "\(Self.managedPrefix)lunch.\(key)",
-                    title: "午休时间到",
-                    body: "暂时放下工作，好好吃顿午饭、小憩片刻吧。",
-                    fireDate: dateAt(day: dayDate, minutes: settings.lunchStartMinutes, calendar: cal),
-                    now: now,
-                    center: center
+            for event in events {
+                let content = UNMutableNotificationContent()
+                content.title = event.title
+                content.body = event.body
+                content.sound = .default
+                let request = UNNotificationRequest(
+                    identifier: "\(Self.deliveredPrefix)\(event.key)",
+                    content: content,
+                    trigger: nil
                 )
-            }
-
-            if notif.beforeOffWorkEnabled && settings.endMinutes - 15 > settings.startMinutes {
-                scheduleNotification(
-                    id: "\(Self.managedPrefix)preoff.\(key)",
-                    title: "还有 15 分钟下班",
-                    body: "收尾手头事务，准备准点开启下班生活！",
-                    fireDate: dateAt(day: dayDate, minutes: settings.endMinutes - 15, calendar: cal),
-                    now: now,
-                    center: center
-                )
-            }
-
-            if notif.offWorkEnabled {
-                let daily = WorkCalculator.dailyWage(
-                    year: cal.component(.year, from: dayDate),
-                    month: cal.component(.month, from: dayDate),
-                    settings: settings,
-                    calendar: cal
-                ).dailyWage
-                scheduleNotification(
-                    id: "\(Self.managedPrefix)off.\(key)",
-                    title: "下班时间到",
-                    body: "今日已满勤入账 ¥\(WorkCalculator.formatMoney(daily, decimals: 2))，祝你今晚愉快！",
-                    fireDate: dateAt(day: dayDate, minutes: settings.endMinutes, calendar: cal),
-                    now: now,
-                    center: center
-                )
+                try? await center.add(request)
             }
         }
-    }
-
-    private func dateAt(day: Date, minutes: Int, calendar: Calendar) -> Date? {
-        let start = calendar.startOfDay(for: day)
-        return calendar.date(byAdding: .minute, value: minutes, to: start)
-    }
-
-    private func scheduleNotification(
-        id: String,
-        title: String,
-        body: String,
-        fireDate: Date?,
-        now: Date,
-        center: UNUserNotificationCenter
-    ) {
-        guard let fireDate, fireDate > now.addingTimeInterval(3) else { return }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-
-        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
-        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
-        center.add(request)
     }
 
     func sendTestNotification() async -> Result<Void, Error> {
         guard isAppBundle else {
             return .failure(NSError(domain: "WorkMotivator", code: 1, userInfo: [NSLocalizedDescriptionKey: "需要以 .app 包运行才可发送系统通知"]))
         }
+        configureOnLaunch()
         let granted = await requestAuthorization()
         if !granted {
             return .failure(NSError(domain: "WorkMotivator", code: 2, userInfo: [NSLocalizedDescriptionKey: "未获得通知权限，请在系统设置中允许通知"]))
@@ -184,12 +134,44 @@ final class NotificationManager {
         content.body = "通知通道工作正常，午休与下班提醒将会准时送达。"
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-        let req = UNNotificationRequest(identifier: "\(Self.managedPrefix)test.\(UUID().uuidString)", content: content, trigger: trigger)
+        let req = UNNotificationRequest(identifier: "\(Self.deliveredPrefix)test.\(UUID().uuidString)", content: content, trigger: trigger)
         do {
             try await UNUserNotificationCenter.current().add(req)
             return .success(())
         } catch {
             return .failure(error)
         }
+    }
+
+    // MARK: - Fired Key Persistence
+
+    private func resetFutureFiredKeysIfNeeded(for settings: AppSettings, now: Date) {
+        let futureKeys = MilestoneEvaluator.todayFutureMilestoneKeys(at: now, settings: settings)
+        var changed = false
+        for key in futureKeys where firedKeys.contains(key) {
+            firedKeys.remove(key)
+            changed = true
+        }
+        if changed {
+            persistFiredKeys()
+        }
+    }
+
+    private func pruneOldFiredKeys(relativeTo now: Date) {
+        let cal = WorkCalculator.gregorianCalendar()
+        guard let cutoff = cal.date(byAdding: .day, value: -7, to: cal.startOfDay(for: now)) else { return }
+        let cutoffKey = WorkCalculator.dateKey(for: cutoff, calendar: cal)
+        let filtered = firedKeys.filter { entry in
+            let datePart = String(entry.prefix(10))
+            return datePart >= cutoffKey
+        }
+        if filtered.count != firedKeys.count {
+            firedKeys = filtered
+            persistFiredKeys()
+        }
+    }
+
+    private func persistFiredKeys() {
+        UserDefaults.standard.set(Array(firedKeys), forKey: Self.firedKeysDefaultsKey)
     }
 }
